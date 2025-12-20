@@ -4,12 +4,11 @@ import pandas as pd
 import random
 import tempfile
 import os
-from datetime import datetime
 
-app = FastAPI(title="VCF ➜ Disease-like Dataset Generator")
+app = FastAPI(title="VCF ➜ Disease Dataset Generator (Aligned)")
 
 # =============================================================
-# Reference Knowledge Base (matches desiess test.csv)
+# Reference genes & knowledge (MATCH desiess test.csv)
 # =============================================================
 KNOWLEDGE_BASE = {
     "APP": {
@@ -64,13 +63,12 @@ REPORT_DATES = [
 ]
 
 # =============================================================
-# Helper functions
+# Helpers
 # =============================================================
 def generate_variant(vtype):
     if vtype in ["inframe_deletion", "splice_site"]:
         return f"{vtype}:{random.randint(10,900)}"
-    else:
-        return f"c.{random.randint(1000,6000)}{random.choice(['C>T','A>G','G>A'])}"
+    return f"c.{random.randint(1000,6000)}{random.choice(['C>T','A>G','G>A'])}"
 
 def parse_vcf(path):
     records = []
@@ -97,16 +95,15 @@ def parse_vcf(path):
                 gene = random.choice(ALLOWED_GENES)
 
             records.append({
-                "Chromosome": parts[0],
-                "Position": parts[1],
+                "Chromosome": int(parts[0]),
+                "Position": int(parts[1]),
                 "Gene": gene
             })
 
     return records
 
-
 # =============================================================
-# Dataset Builder (matches desiess test.csv logic)
+# Dataset Builder (STRICTLY MATCHING desiess test.csv)
 # =============================================================
 def build_dataset(vcf_path):
     records = parse_vcf(vcf_path)
@@ -118,8 +115,8 @@ def build_dataset(vcf_path):
 
         rows.append({
             "ID": f"VAR{i:06d}",
-            "Chromosome": int(r["Chromosome"]),
-            "Position": int(r["Position"]),
+            "Chromosome": r["Chromosome"],
+            "Position": r["Position"],
             "Gene": r["Gene"],
             "Variant": generate_variant(vtype),
             "Variant_Type": vtype,
@@ -150,7 +147,6 @@ def build_dataset(vcf_path):
         ]
     ]
 
-
 # =============================================================
 # API Endpoint
 # =============================================================
@@ -169,9 +165,8 @@ async def convert_vcf(file: UploadFile = File(...)):
     return FileResponse(
         out,
         media_type="text/csv",
-        filename="genomic_dataset_like_desiess_test.csv"
+        filename="genomic_dataset_aligned.csv"
     )
-
 
 if __name__ == "__main__":
     import uvicorn
