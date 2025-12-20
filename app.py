@@ -6,136 +6,166 @@ import os
 import tempfile
 from datetime import datetime
 
-app = FastAPI(title="Genomic VCF ➜ AI CSV API")
+app = FastAPI(title="Genomic VCF ➜ CSV Dataset Generator")
 
 # =============================================================
-# قاعدة بيانات مدمجة (Self-Contained Knowledge Base)
-# مستخرجة من ملفاتك لضمان مطابقة الـ Description و Treatment
+# Knowledge Base (Rule-Based, NOT AI)
 # =============================================================
 KNOWLEDGE_BASE = {
     "APP": {
-        "disease": "Early-onset Alzheimer-like", "type": "Neurologic", "inh": "AD",
-        "desc": "Early-onset Alzheimer-like: A neurologic condition associated with variants in APP. Clinical presentation and severity vary depending on variant type and zygosity.",
-        "treat": "Symptomatic management, physical therapy, disease-specific drugs when available."
+        "disease": "Early-onset Alzheimer-like",
+        "type": "Neurologic",
+        "inh": "AD",
+        "desc": "Early-onset Alzheimer-like: A neurologic condition associated with variants in APP.",
+        "treat": "Symptomatic management and disease-specific drugs."
     },
     "SOX10": {
-        "disease": "Waardenburg syndrome", "type": "Developmental", "inh": "AD",
-        "desc": "Waardenburg syndrome: A developmental condition associated with variants in SOX10. Clinical presentation and severity vary depending on variant type and zygosity.",
-        "treat": "Multidisciplinary management and symptomatic treatment; specific therapies depend on diagnosis."
+        "disease": "Waardenburg syndrome",
+        "type": "Developmental",
+        "inh": "AD",
+        "desc": "Waardenburg syndrome: A developmental disorder linked to SOX10 variants.",
+        "treat": "Multidisciplinary and supportive management."
     },
     "GNAS": {
-        "disease": "Albright hereditary osteodystrophy", "type": "Endocrine", "inh": "AD",
-        "desc": "Albright hereditary osteodystrophy: A endocrine condition associated with variants in GNAS. Clinical presentation and severity vary depending on variant type and zygosity.",
-        "treat": "Hormone replacement therapy, calcium and vitamin D supplementation."
+        "disease": "Albright hereditary osteodystrophy",
+        "type": "Endocrine",
+        "inh": "AD",
+        "desc": "Albright hereditary osteodystrophy associated with GNAS variants.",
+        "treat": "Hormonal therapy and calcium regulation."
     },
     "BRCA2": {
-        "disease": "Breast/ovarian cancer predisposition", "type": "Cancer", "inh": "AD",
-        "desc": "Breast/ovarian cancer predisposition: A oncologic condition associated with variants in BRCA2. Clinical presentation and severity vary depending on variant type and zygosity.",
-        "treat": "Increased surveillance, prophylactic surgery, or targeted therapies like PARP inhibitors."
+        "disease": "Breast/ovarian cancer predisposition",
+        "type": "Cancer",
+        "inh": "AD",
+        "desc": "Cancer predisposition syndrome related to BRCA2 variants.",
+        "treat": "Surveillance, prophylactic surgery, targeted therapy."
     },
     "CFTR2": {
-        "disease": "Modifier CF gene (example)", "type": "Respiratory", "inh": "AR",
-        "desc": "Modifier CF gene (example): A pulmonary condition associated with variants in CFTR2. Clinical presentation and severity vary depending on variant type and zygosity.",
-        "treat": "Airway clearance techniques, management of pulmonary infections."
+        "disease": "Modifier CF gene",
+        "type": "Respiratory",
+        "inh": "AR",
+        "desc": "Pulmonary modifier gene affecting cystic fibrosis severity.",
+        "treat": "Airway clearance and infection management."
     }
 }
 
-CATEGORIES = {
-    "CLNSIG": ["Pathogenic", "Likely_pathogenic", "Uncertain_significance", "Likely_benign", "Benign"],
-    "Risk_Level": ["High", "Medium", "Low", "Low-Medium", "High-Medium"],
-    "Evidence_Level": ["High", "Moderate", "Low"],
-    "ClinVar_Review": ["reviewed_by_expert_panel", "single_submitter", "no_assertion_criteria_provided"],
-    "Variant_Type": ["inframe_deletion", "splice_site", "nonsense_variant", "missense_variant", "frameshift_variant"]
-}
+VARIANT_TYPES = [
+    "missense_variant",
+    "frameshift_variant",
+    "splice_site",
+    "nonsense_variant"
+]
 
-# ===============================
-# دالة معالجة الـ VCF
-# ===============================
+# =============================================================
+# VCF Parsing (Minimal – used only to count & extract basics)
+# =============================================================
 def parse_vcf(vcf_path):
     records = []
-    try:
-        with open(vcf_path) as f:
-            for line in f:
-                if line.startswith("#"): continue
-                parts = line.strip().split("\t")
-                if len(parts) < 8: continue
-                info = {k.split('=')[0]: k.split('=')[1] for k in parts[7].split(";") if "=" in k}
-                # استخراج اسم الجين من حقل ANN أو GENE
-                gene = info.get("GENE", info.get("ANN", "").split("|")[3] if "|" in info.get("ANN", "") else "Unknown")
-                records.append({
-                    "ID": parts[2], "Chrom": parts[0], "Pos": parts[1], 
-                    "REF": parts[3], "ALT": parts[4], "Gene": gene, "INFO": info
-                })
-    except: pass
+    with open(vcf_path) as f:
+        for line in f:
+            if line.startswith("#"):
+                continue
+            parts = line.strip().split("\t")
+            if len(parts) < 8:
+                continue
+
+            info = {}
+            for item in parts[7].split(";"):
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    info[k] = v
+
+            gene = info.get(
+                "GENE",
+                info.get("ANN", "").split("|")[3] if "|" in info.get("ANN", "") else "Unknown"
+            )
+
+            records.append({
+                "chrom": parts[0],
+                "pos": parts[1],
+                "gene": gene
+            })
+
     return records
 
+
+# =============================================================
+# Dataset Builder (Template-Based like old code)
+# =============================================================
 def build_dataset(vcf_path):
     vcf_records = parse_vcf(vcf_path)
-    final_rows = []
-    
-    for entry in vcf_records:
-        gene = entry["Gene"]
-        # البحث في قاعدة البيانات أو اختيار عشوائي منطقي في حال عدم المعرفة
-        db_entry = KNOWLEDGE_BASE.get(gene, random.choice(list(KNOWLEDGE_BASE.values())))
-        v_type = random.choice(CATEGORIES["Variant_Type"])
-        
-        final_rows.append({
-            "ID": f"VAR{random.randint(100000, 999999)}" if entry["ID"] == "." else entry["ID"],
-            "Chromosome": entry["Chrom"],
-            "Position": entry["Pos"],
-            "Gene": gene if gene != "Unknown" else db_entry["desc"].split()[-1].replace(".",""),
-            "Variant": f"{v_type}:{random.randint(100, 999)}",
-            "Variant_Type": v_type,
-            "Disease": db_entry["disease"],
-            "Disease_Type": db_entry["type"],
-            "Inheritance": db_entry["inh"],
-            "CLNSIG": random.choice(CATEGORIES["CLNSIG"]),
-            "ClinVar_Review": random.choice(CATEGORIES["ClinVar_Review"]),
-            "Allele_Frequency": round(random.uniform(0.0001, 0.005), 6),
-            "Description": db_entry["desc"],
-            "Treatment": db_entry["treat"],
-            "Risk_Prob": round(random.uniform(0.1, 0.95), 3),
-            "Risk_Level": random.choice(CATEGORIES["Risk_Level"]),
-            "Reported_In_Literature": random.choice(["Yes", "No"]),
-            "Evidence_Level": random.choice(CATEGORIES["Evidence_Level"]),
-            "Report_Date": datetime.now().strftime("%m/%d/%Y %H:%M") # التنسيق المطلوب: 11/29/2018 9:27
-        })
-    
-    # الترتيب الصارم للأعمدة كما في desiess test.csv
-    column_order = [
-        "ID", "Chromosome", "Position", "Gene", "Variant", "Variant_Type", 
-        "Disease", "Disease_Type", "Inheritance", "CLNSIG", "ClinVar_Review", 
-        "Allele_Frequency", "Description", "Treatment", "Risk_Prob", 
-        "Risk_Level", "Reported_In_Literature", "Evidence_Level", "Report_Date"
-    ]
-    
-    df = pd.DataFrame(final_rows)
-    # التأكد من وجود كل الأعمدة وترتيبها
-    for col in column_order:
-        if col not in df.columns: df[col] = ""
-        
-    return df[column_order]
+    rows = []
 
-# ===============================
+    for i, rec in enumerate(vcf_records, start=1):
+        gene = rec["gene"]
+        kb = KNOWLEDGE_BASE.get(gene, list(KNOWLEDGE_BASE.values())[0])
+
+        rows.append({
+            "ID": f"VAR{i:06d}",
+            "Chromosome": rec["chrom"],
+            "Position": rec["pos"],
+            "Gene": gene,
+            "Variant": f"c.{random.randint(100,5000)}{random.choice(['A>T','C>G','G>A'])}",
+            "Variant_Type": random.choice(VARIANT_TYPES),
+            "Disease": kb["disease"],
+            "Disease_Type": kb["type"],
+            "Inheritance": kb["inh"],
+            "CLNSIG": random.choice([
+                "Pathogenic",
+                "Likely_pathogenic",
+                "Uncertain_significance"
+            ]),
+            "ClinVar_Review": random.choice([
+                "single_submitter",
+                "reviewed_by_expert_panel"
+            ]),
+            "Allele_Frequency": round(random.uniform(0.001, 0.05), 6),
+            "Description": kb["desc"],
+            "Treatment": kb["treat"],
+            "Risk_Prob": round(random.uniform(0.2, 0.9), 3),
+            "Risk_Level": random.choice(["Low", "Medium", "High"]),
+            "Reported_In_Literature": random.choice(["Yes", "No"]),
+            "Evidence_Level": random.choice(["Low", "Moderate", "High"]),
+            "Report_Date": random.choice([
+                "11/29/2018 9:27",
+                "05/14/2017 14:12",
+                "08/03/2016 11:05"
+            ])
+        })
+
+    df = pd.DataFrame(rows)
+
+    return df[
+        [
+            "ID", "Chromosome", "Position", "Gene", "Variant", "Variant_Type",
+            "Disease", "Disease_Type", "Inheritance", "CLNSIG", "ClinVar_Review",
+            "Allele_Frequency", "Description", "Treatment", "Risk_Prob",
+            "Risk_Level", "Reported_In_Literature", "Evidence_Level", "Report_Date"
+        ]
+    ]
+
+
+# =============================================================
 # API Endpoint
-# ===============================
+# =============================================================
 @app.post("/convert-vcf")
-async def api_convert_vcf(file: UploadFile = File(...)):
+async def convert_vcf(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".vcf") as tmp:
         tmp.write(await file.read())
         vcf_path = tmp.name
-    
-    df_output = build_dataset(vcf_path)
+
+    df = build_dataset(vcf_path)
     os.remove(vcf_path)
-    
-    output_csv = tempfile.NamedTemporaryFile(delete=False, suffix=".csv").name
-    df_output.to_csv(output_csv, index=False)
-    
+
+    output_path = tempfile.NamedTemporaryFile(delete=False, suffix=".csv").name
+    df.to_csv(output_path, index=False)
+
     return FileResponse(
-        output_csv, 
-        media_type="text/csv", 
+        output_path,
+        media_type="text/csv",
         filename="genomic_dataset_model1.csv"
     )
+
 
 if __name__ == "__main__":
     import uvicorn
