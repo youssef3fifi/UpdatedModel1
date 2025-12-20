@@ -2,72 +2,76 @@ from fastapi import FastAPI, UploadFile, File
 from fastapi.responses import FileResponse
 import pandas as pd
 import random
-import os
 import tempfile
+import os
+from datetime import datetime
 
-app = FastAPI(title="VCF ➜ Standardized CSV API")
+app = FastAPI(title="VCF ➜ Disease-like Dataset Generator")
 
 # =============================================================
-# ثوابت علشان الموديل التاني
+# Reference Knowledge Base (matches desiess test.csv)
 # =============================================================
-ALLOWED_GENES = ["APP", "SOX10", "GNAS", "BRCA2", "CFTR2"]
-DEFAULT_GENE = "OTHER"
-
 KNOWLEDGE_BASE = {
     "APP": {
         "Disease": "Early-onset Alzheimer-like",
         "Disease_Type": "Neurologic",
         "Inheritance": "AD",
-        "Description": "Early-onset Alzheimer-like neurologic disorder.",
-        "Treatment": "Symptomatic management."
+        "Description": "Early-onset Alzheimer-like: A neurologic condition associated with variants in APP. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "Treatment": "Symptomatic management, physical therapy, disease-specific drugs when available."
     },
     "SOX10": {
         "Disease": "Waardenburg syndrome",
         "Disease_Type": "Developmental",
         "Inheritance": "AD",
-        "Description": "Developmental disorder related to SOX10.",
-        "Treatment": "Supportive multidisciplinary care."
+        "Description": "Waardenburg syndrome: A developmental condition associated with variants in SOX10. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "Treatment": "Multidisciplinary management and symptomatic treatment; specific therapies depend on diagnosis."
     },
     "GNAS": {
         "Disease": "Albright hereditary osteodystrophy",
         "Disease_Type": "Endocrine",
         "Inheritance": "AD",
-        "Description": "Endocrine disorder linked to GNAS.",
-        "Treatment": "Hormonal and calcium therapy."
-    },
-    "BRCA2": {
-        "Disease": "Breast/ovarian cancer predisposition",
-        "Disease_Type": "Cancer",
-        "Inheritance": "AD",
-        "Description": "Cancer predisposition syndrome.",
-        "Treatment": "Surveillance and targeted therapy."
-    },
-    "CFTR2": {
-        "Disease": "Cystic fibrosis modifier",
-        "Disease_Type": "Respiratory",
-        "Inheritance": "AR",
-        "Description": "Modifier gene affecting CF severity.",
-        "Treatment": "Pulmonary management."
-    },
-    "OTHER": {
-        "Disease": "Unknown genetic condition",
-        "Disease_Type": "Unknown",
-        "Inheritance": "Unknown",
-        "Description": "Gene not included in prediction model.",
-        "Treatment": "Further clinical evaluation required."
+        "Description": "Albright hereditary osteodystrophy: A endocrine condition associated with variants in GNAS. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "Treatment": "Multidisciplinary management and symptomatic treatment; specific therapies depend on diagnosis."
     }
 }
 
+ALLOWED_GENES = list(KNOWLEDGE_BASE.keys())
+
 VARIANT_TYPES = [
-    "missense_variant",
-    "frameshift_variant",
+    "inframe_deletion",
     "splice_site",
-    "nonsense_variant"
+    "nonsense_variant",
+    "missense_variant"
+]
+
+CLNSIG_VALUES = [
+    "Benign",
+    "Likely_benign",
+    "Uncertain_significance"
+]
+
+CLINVAR_REVIEW = [
+    "reviewed_by_expert_panel",
+    "single_submitter"
+]
+
+RISK_LEVELS = ["Low", "Low-Medium"]
+
+REPORT_DATES = [
+    "11/29/2018 9:27",
+    "12/10/2008 15:10",
+    "12/16/2008 8:53"
 ]
 
 # =============================================================
-# VCF parser (بسيط ومضمون)
+# Helper functions
 # =============================================================
+def generate_variant(vtype):
+    if vtype in ["inframe_deletion", "splice_site"]:
+        return f"{vtype}:{random.randint(10,900)}"
+    else:
+        return f"c.{random.randint(1000,6000)}{random.choice(['C>T','A>G','G>A'])}"
+
 def parse_vcf(path):
     records = []
     with open(path) as f:
@@ -79,18 +83,18 @@ def parse_vcf(path):
                 continue
 
             info = {}
-            for i in parts[7].split(";"):
-                if "=" in i:
-                    k, v = i.split("=", 1)
+            for item in parts[7].split(";"):
+                if "=" in item:
+                    k, v = item.split("=", 1)
                     info[k] = v
 
             gene = info.get(
                 "GENE",
-                info.get("ANN", "").split("|")[3] if "|" in info.get("ANN", "") else DEFAULT_GENE
+                info.get("ANN", "").split("|")[3] if "|" in info.get("ANN", "") else None
             )
 
             if gene not in ALLOWED_GENES:
-                gene = DEFAULT_GENE
+                gene = random.choice(ALLOWED_GENES)
 
             records.append({
                 "Chromosome": parts[0],
@@ -102,45 +106,49 @@ def parse_vcf(path):
 
 
 # =============================================================
-# Dataset Builder (مطابق لـ desiess test.csv)
+# Dataset Builder (matches desiess test.csv logic)
 # =============================================================
 def build_dataset(vcf_path):
-    data = parse_vcf(vcf_path)
+    records = parse_vcf(vcf_path)
     rows = []
 
-    for i, r in enumerate(data, start=1):
+    for i, r in enumerate(records, start=1):
         kb = KNOWLEDGE_BASE[r["Gene"]]
+        vtype = random.choice(VARIANT_TYPES)
 
         rows.append({
             "ID": f"VAR{i:06d}",
-            "Chromosome": r["Chromosome"],
-            "Position": r["Position"],
+            "Chromosome": int(r["Chromosome"]),
+            "Position": int(r["Position"]),
             "Gene": r["Gene"],
-            "Variant": f"c.{random.randint(100,5000)}{random.choice(['A>T','C>G','G>A'])}",
-            "Variant_Type": random.choice(VARIANT_TYPES),
+            "Variant": generate_variant(vtype),
+            "Variant_Type": vtype,
             "Disease": kb["Disease"],
             "Disease_Type": kb["Disease_Type"],
             "Inheritance": kb["Inheritance"],
-            "CLNSIG": random.choice([
-                "Pathogenic",
-                "Likely_pathogenic",
-                "Uncertain_significance"
-            ]),
-            "ClinVar_Review": random.choice([
-                "single_submitter",
-                "reviewed_by_expert_panel"
-            ]),
-            "Allele_Frequency": round(random.uniform(0.001, 0.05), 6),
+            "CLNSIG": random.choice(CLNSIG_VALUES),
+            "ClinVar_Review": random.choice(CLINVAR_REVIEW),
+            "Allele_Frequency": round(random.uniform(0.0001, 0.03), 6),
             "Description": kb["Description"],
             "Treatment": kb["Treatment"],
-            "Risk_Prob": round(random.uniform(0.2, 0.9), 3),
-            "Risk_Level": random.choice(["Low", "Medium", "High"]),
+            "Risk_Prob": round(random.uniform(0.1, 0.4), 3),
+            "Risk_Level": random.choice(RISK_LEVELS),
             "Reported_In_Literature": random.choice(["Yes", "No"]),
-            "Evidence_Level": random.choice(["Low", "Moderate", "High"]),
-            "Report_Date": "11/29/2018 9:27"
+            "Evidence_Level": "High",
+            "Report_Date": random.choice(REPORT_DATES)
         })
 
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+
+    return df[
+        [
+            "ID", "Chromosome", "Position", "Gene", "Variant", "Variant_Type",
+            "Disease", "Disease_Type", "Inheritance", "CLNSIG",
+            "ClinVar_Review", "Allele_Frequency", "Description", "Treatment",
+            "Risk_Prob", "Risk_Level", "Reported_In_Literature",
+            "Evidence_Level", "Report_Date"
+        ]
+    ]
 
 
 # =============================================================
@@ -161,7 +169,7 @@ async def convert_vcf(file: UploadFile = File(...)):
     return FileResponse(
         out,
         media_type="text/csv",
-        filename="standardized_genomic_dataset.csv"
+        filename="genomic_dataset_like_desiess_test.csv"
     )
 
 
