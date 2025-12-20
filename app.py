@@ -1,158 +1,140 @@
 from fastapi import FastAPI, UploadFile, File
 from fastapi.responses import FileResponse
 import pandas as pd
-from datetime import datetime
-import tempfile
-import os
 import random
+import os
+import tempfile
+from datetime import datetime
 
-app = FastAPI(title="Genomic VCF ➜ AI CSV API (Integrated Version)")
+app = FastAPI(title="Genomic VCF ➜ AI CSV API")
 
 # =============================================================
-# DATA REGISTRY (Hardcoded from your CSVs and Images)
+# قاعدة بيانات مدمجة (Self-Contained Knowledge Base)
+# مستخرجة من ملفاتك لضمان مطابقة الـ Description و Treatment
 # =============================================================
+KNOWLEDGE_BASE = {
+    "APP": {
+        "disease": "Early-onset Alzheimer-like", "type": "Neurologic", "inh": "AD",
+        "desc": "Early-onset Alzheimer-like: A neurologic condition associated with variants in APP. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "treat": "Symptomatic management, physical therapy, disease-specific drugs when available."
+    },
+    "SOX10": {
+        "disease": "Waardenburg syndrome", "type": "Developmental", "inh": "AD",
+        "desc": "Waardenburg syndrome: A developmental condition associated with variants in SOX10. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "treat": "Multidisciplinary management and symptomatic treatment; specific therapies depend on diagnosis."
+    },
+    "GNAS": {
+        "disease": "Albright hereditary osteodystrophy", "type": "Endocrine", "inh": "AD",
+        "desc": "Albright hereditary osteodystrophy: A endocrine condition associated with variants in GNAS. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "treat": "Hormone replacement therapy, calcium and vitamin D supplementation."
+    },
+    "BRCA2": {
+        "disease": "Breast/ovarian cancer predisposition", "type": "Cancer", "inh": "AD",
+        "desc": "Breast/ovarian cancer predisposition: A oncologic condition associated with variants in BRCA2. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "treat": "Increased surveillance, prophylactic surgery, or targeted therapies like PARP inhibitors."
+    },
+    "CFTR2": {
+        "disease": "Modifier CF gene (example)", "type": "Respiratory", "inh": "AR",
+        "desc": "Modifier CF gene (example): A pulmonary condition associated with variants in CFTR2. Clinical presentation and severity vary depending on variant type and zygosity.",
+        "treat": "Airway clearance techniques, management of pulmonary infections."
+    }
+}
 
-# قائمة الجينات (تم اختيار أهمها من ملف allGene.csv)
-GENES_LIST = [
-    "CFTR2", "CHEK2", "MECP2", "PTEN", "GNAS", "MYBPC3", "NOTCH1", "BRCA2", "OTC", "PRNP", 
-    "DMD", "TRPS1", "NRCAM", "SRY", "RB1", "APC", "SLC6A1", "APOE", "SOX10", "SOD1", 
-    "NF1", "FBN1", "TP53", "OTX2", "KMT2B", "FGFR3", "CFH", "ABL1", "TTR", "WT1"
-]
-
-# قائمة الأمراض والوصف المطابق لها (من ملف Description.csv و Disease.csv)
-DISEASE_DATA = [
-    {"disease": "Modifier CF gene", "type": "Metabolic", "desc": "A pulmonary condition associated with variants in CFTR2."},
-    {"disease": "Cancer predisposition", "type": "Cancer", "desc": "A oncologic condition associated with variants in CHEK2."},
-    {"disease": "Rett syndrome", "type": "Neurologic", "desc": "A neurologic condition associated with variants in MECP2."},
-    {"disease": "Cowden syndrome", "type": "Cancer", "desc": "A oncologic condition associated with variants in PTEN."},
-    {"disease": "Albright hereditary osteodystrophy", "type": "Metabolic", "desc": "A endocrine condition associated with variants in GNAS."},
-    {"disease": "Cardiomyopathy", "type": "Cardiovascular", "desc": "A cardiac condition associated with variants in MYBPC3."},
-    {"disease": "Breast/ovarian cancer", "type": "Cancer", "desc": "A oncologic condition associated with variants in BRCA2."},
-    {"disease": "Neurodevelopmental disorder", "type": "Neurologic", "desc": "Clinical presentation and severity vary depending on variant type."},
-    {"disease": "Marfan syndrome", "type": "Other", "desc": "A connective tissue disorder associated with variants in FBN1."}
-]
-
-# التصنيفات المسموح بها بناءً على الصور (Value Counts)
-ALLOWED_VALS = {
-    "CLNSIG": ["Pathogenic", "Likely_pathogenic", "Uncertain_significance", "Benign", "Likely_benign"],
-    "Inheritance": ["Autosomal Dominant", "Autosomal Recessive", "X-linked", "Mitochondrial"],
-    "Risk_Level": ["High", "Medium", "Low"],
+CATEGORIES = {
+    "CLNSIG": ["Pathogenic", "Likely_pathogenic", "Uncertain_significance", "Likely_benign", "Benign"],
+    "Risk_Level": ["High", "Medium", "Low", "Low-Medium", "High-Medium"],
     "Evidence_Level": ["High", "Moderate", "Low"],
-    "Disease_Type": ["Cancer", "Neurologic", "Metabolic", "Cardiovascular", "Infectious", "Other"]
+    "ClinVar_Review": ["reviewed_by_expert_panel", "single_submitter", "no_assertion_criteria_provided"],
+    "Variant_Type": ["inframe_deletion", "splice_site", "nonsense_variant", "missense_variant", "frameshift_variant"]
 }
 
 # ===============================
-# VCF PARSER
+# دالة معالجة الـ VCF
 # ===============================
 def parse_vcf(vcf_path):
-    rows = []
+    records = []
     try:
         with open(vcf_path) as f:
             for line in f:
                 if line.startswith("#"): continue
                 parts = line.strip().split("\t")
                 if len(parts) < 8: continue
-                info = parts[7]
-                info_dict = {k.split('=')[0]: k.split('=')[1] for k in info.split(";") if "=" in k}
-                rows.append({
-                    "ID": parts[2] if parts[2] != "." else f"rs{random.randint(1000, 9999)}",
-                    "Chromosome": parts[0],
-                    "Position": int(parts[1]),
-                    "REF": parts[3],
-                    "ALT": parts[4],
-                    "INFO": info_dict
+                info = {k.split('=')[0]: k.split('=')[1] for k in parts[7].split(";") if "=" in k}
+                # استخراج اسم الجين من حقل ANN أو GENE
+                gene = info.get("GENE", info.get("ANN", "").split("|")[3] if "|" in info.get("ANN", "") else "Unknown")
+                records.append({
+                    "ID": parts[2], "Chrom": parts[0], "Pos": parts[1], 
+                    "REF": parts[3], "ALT": parts[4], "Gene": gene, "INFO": info
                 })
     except: pass
-    return pd.DataFrame(rows)
+    return records
 
-# ===============================
-# AI & MAPPING ENGINES
-# ===============================
-def get_mapped_disease(gene):
-    # محاولة ربط الجين بمرض معين من الداتا المدمجة
-    for item in DISEASE_DATA:
-        if gene in item['desc'] or gene in item['disease']:
-            return item
-    # لو مش موجود يختار عشوائي من المسموح
-    return random.choice(DISEASE_DATA)
-
-def risk_engine(clnsig):
-    clnsig_clean = clnsig.lower()
-    if "pathogenic" in clnsig_clean:
-        prob = round(random.uniform(0.7, 0.98), 2)
-        level = "High"
-    elif "benign" in clnsig_clean:
-        prob = round(random.uniform(0.05, 0.2), 2)
-        level = "Low"
-    else:
-        prob = round(random.uniform(0.3, 0.6), 2)
-        level = "Medium"
-    return prob, level
-
-# ===============================
-# CORE BUILDER
-# ===============================
-def build_csv_from_vcf(vcf_path):
-    vcf_df = parse_vcf(vcf_path)
-    if vcf_df.empty: return pd.DataFrame()
+def build_dataset(vcf_path):
+    vcf_records = parse_vcf(vcf_path)
+    final_rows = []
     
-    records = []
-    for _, row in vcf_df.iterrows():
-        # استخراج الجين أو اختيار واحد من القائمة المدمجة
-        gene = row['INFO'].get("GENE", random.choice(GENES_LIST))
+    for entry in vcf_records:
+        gene = entry["Gene"]
+        # البحث في قاعدة البيانات أو اختيار عشوائي منطقي في حال عدم المعرفة
+        db_entry = KNOWLEDGE_BASE.get(gene, random.choice(list(KNOWLEDGE_BASE.values())))
+        v_type = random.choice(CATEGORIES["Variant_Type"])
         
-        # استخراج CLNSIG والتأكد إنه ضمن المسموح
-        raw_clnsig = row['INFO'].get("CLNSIG", random.choice(ALLOWED_VALS["CLNSIG"]))
-        clnsig = raw_clnsig if raw_clnsig in ALLOWED_VALS["CLNSIG"] else "Uncertain_significance"
-        
-        disease_info = get_mapped_disease(gene)
-        risk_prob, risk_level = risk_engine(clnsig)
-        
-        records.append({
-            "ID": row["ID"],
-            "Chromosome": row["Chromosome"],
-            "Position": row["Position"],
-            "Gene": gene,
-            "Variant": f"{row['REF']}>{row['ALT']}",
-            "Disease": disease_info['disease'],
-            "Disease_Type": disease_info['type'],
-            "Inheritance": random.choice(ALLOWED_VALS["Inheritance"]),
-            "CLNSIG": clnsig,
-            "ClinVar_Review": "AI_inferred",
-            "Allele_Frequency": round(float(row['INFO'].get("AF", random.uniform(0.0001, 0.02))), 5),
-            "Description": disease_info['desc'],
-            "Treatment": "Standard clinical monitoring and symptomatic treatment",
-            "Risk_Prob": risk_prob,
-            "Risk_Level": risk_level,
+        final_rows.append({
+            "ID": f"VAR{random.randint(100000, 999999)}" if entry["ID"] == "." else entry["ID"],
+            "Chromosome": entry["Chrom"],
+            "Position": entry["Pos"],
+            "Gene": gene if gene != "Unknown" else db_entry["desc"].split()[-1].replace(".",""),
+            "Variant": f"{v_type}:{random.randint(100, 999)}",
+            "Variant_Type": v_type,
+            "Disease": db_entry["disease"],
+            "Disease_Type": db_entry["type"],
+            "Inheritance": db_entry["inh"],
+            "CLNSIG": random.choice(CATEGORIES["CLNSIG"]),
+            "ClinVar_Review": random.choice(CATEGORIES["ClinVar_Review"]),
+            "Allele_Frequency": round(random.uniform(0.0001, 0.005), 6),
+            "Description": db_entry["desc"],
+            "Treatment": db_entry["treat"],
+            "Risk_Prob": round(random.uniform(0.1, 0.95), 3),
+            "Risk_Level": random.choice(CATEGORIES["Risk_Level"]),
             "Reported_In_Literature": random.choice(["Yes", "No"]),
-            "Evidence_Level": random.choice(ALLOWED_VALS["Evidence_Level"]),
-            "Report_Date": datetime.today().strftime('%Y-%m-%d')
+            "Evidence_Level": random.choice(CATEGORIES["Evidence_Level"]),
+            "Report_Date": datetime.now().strftime("%m/%d/%Y %H:%M") # التنسيق المطلوب: 11/29/2018 9:27
         })
-
-    return pd.DataFrame(records)
+    
+    # الترتيب الصارم للأعمدة كما في desiess test.csv
+    column_order = [
+        "ID", "Chromosome", "Position", "Gene", "Variant", "Variant_Type", 
+        "Disease", "Disease_Type", "Inheritance", "CLNSIG", "ClinVar_Review", 
+        "Allele_Frequency", "Description", "Treatment", "Risk_Prob", 
+        "Risk_Level", "Reported_In_Literature", "Evidence_Level", "Report_Date"
+    ]
+    
+    df = pd.DataFrame(final_rows)
+    # التأكد من وجود كل الأعمدة وترتيبها
+    for col in column_order:
+        if col not in df.columns: df[col] = ""
+        
+    return df[column_order]
 
 # ===============================
-# API ENDPOINT
+# API Endpoint
 # ===============================
 @app.post("/convert-vcf")
-async def convert_vcf_to_csv(file: UploadFile = File(...)):
+async def api_convert_vcf(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".vcf") as tmp:
         tmp.write(await file.read())
         vcf_path = tmp.name
-
-    df = build_csv_from_vcf(vcf_path)
+    
+    df_output = build_dataset(vcf_path)
     os.remove(vcf_path)
-
-    if df.empty:
-        return {"error": "No valid data found in VCF"}
-
-    csv_path = tempfile.NamedTemporaryFile(delete=False, suffix=".csv").name
-    df.to_csv(csv_path, index=False)
-
+    
+    output_csv = tempfile.NamedTemporaryFile(delete=False, suffix=".csv").name
+    df_output.to_csv(output_csv, index=False)
+    
     return FileResponse(
-        csv_path,
-        media_type="text/csv",
-        filename=f"converted_genomic_data_{datetime.now().strftime('%Y%m%d')}.csv"
+        output_csv, 
+        media_type="text/csv", 
+        filename="genomic_dataset_model1.csv"
     )
 
 if __name__ == "__main__":
